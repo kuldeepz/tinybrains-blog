@@ -1,0 +1,110 @@
+{
+  "run": "20261130-125135",
+  "mode": "senior",
+  "usage": {
+    "calls": 11,
+    "free_calls": 1,
+    "paid_calls": 10,
+    "fallbacks": 0,
+    "prompt_tokens": 83284,
+    "completion_tokens": 36287,
+    "models": {
+      "nvidia/nemotron-3.5-super-vl:free": 1,
+      "paid:mini": 4,
+      "paid:architect": 6
+    }
+  },
+  "posts": [
+    {
+      "topic": "T010",
+      "slug": "speculative-decoding-small-draft-models-same-outputs",
+      "ok": true,
+      "pr": 8,
+      "error": "",
+      "scores": [
+        6,
+        8,
+        9
+      ],
+      "reviews": [
+        {
+          "score": 6,
+          "rubric": {
+            "insight": 9,
+            "correctness": 4,
+            "tradeoffs": 9,
+            "actionability": 7,
+            "voice": 8,
+            "structure": 8,
+            "code": 2
+          },
+          "issues": [
+            "Replace the example introduced by \u201cA minimal runnable example helps make the mechanics concrete.\u201d Keep it within approximately 80\u201390 lines, with compact fixture construction. Normalize transition tables row-wise, validate them at model construction, and reject invalid k, output limits, token indices, and inconsistent EOS/token spaces. Do not retain a main() that passes a matrix to a vector-only normalize().",
+            "Replace \u201cstats.verification_steps += 1\u201d inside the per-token acceptance loop with one increment per speculative verification iteration. Precompute the fixture's target distributions for the entire proposed segment and its bonus position in one batched lookup, then scan acceptance sequentially. Explain that this lookup illustrates parallel scoring but is not a Transformer forward pass.",
+            "Replace \u201creturn sample_from(p, g)\u201d in residual_sample() with explicit rejection of invalid or nonfinite residual mass. Ensure p and q are validated normalized distributions before computing either the acceptance ratio or residual. Do not silently turn an exact correction path into ordinary target sampling.",
+            "Replace the claim that the fixture demonstrates \u201ccommitted-prefix fallback\u201d with \u201ccommitted-prefix correction,\u201d unless the example genuinely includes a transition to vanilla decoding. Explain separately that residual correction is part of the exact speculative algorithm, whereas operational fallback disables speculation and continues ordinary target sampling from committed state.",
+            "Expand \u201cThe target model scores those proposed tokens together\u201d into a precise description: a causal pass scores the segment without exposing future proposal tokens to earlier positions; the distribution conditioned on the committed prefix scores the first proposal, subsequent distributions are shifted to score subsequent proposals, and the distribution after the final proposal supplies a bonus token if all proposals are accepted.",
+            "After \u201cthe first acceptance probability is min(1, p(x) / q(x)),\u201d state that the rule applies at each position conditional on the accepted prefix. Require aligned token spaces, identical conditioning histories at the compared position, and normalized distributions after the configured sampling transforms. State the bonus-token rule explicitly in prose.",
+            "Replace \u201cShort accepted prefixes truncate verification\u201d with \u201cEarly rejection truncates the acceptance scan and committed prefix, but the target verification pass has already paid to score the proposed segment.\u201d Define accepted/proposed as committed draft tokens divided by all proposed tokens, including discarded suffixes; distinguish it from conditional acceptance among examined positions. Add accepted-prefix-length histograms by bounded traffic class and K, and compute emitted yield per total iteration time rather than verification time alone.",
+            "Replace \u201cThe supplied estimate is useful as a sanity check\u201d with \u201cESTIMATE, assuming K = 4, constant conditional acceptance \u03b1 = 0.8, and no EOS or output-cap truncation.\u201d Keep the arithmetic, label the timing inputs as assumptions, and include the \u03b1 = 0.3 result: approximately 11.9 ms/token and 0.84\u00d7 speedup.",
+            "Replace \u201cEnable automatic fallback ... when acceptance drops below threshold or rollback errors rise\u201d with a policy covering sustained negative benefit, latency/SLO regression, errors, and capacity pressure. Specify minimum observation windows and separate disable/re-enable thresholds to avoid oscillation. Capacity-budget shadow traffic, apply deadlines and cancellation cleanup to speculative work, and describe rebuilding committed target state when cache integrity is uncertain.",
+            "Replace \u201cIf rejected speculative blocks leak, the bug shows up later as corruption\u201d with two failure chains: leaked references reduce available blocks and eventually cause allocation failures or queueing; stale suffix reuse can corrupt later outputs. Retain cancellation and block-reuse soak testing for both."
+          ]
+        },
+        {
+          "score": 8,
+          "rubric": {
+            "insight": 10,
+            "correctness": 8,
+            "tradeoffs": 10,
+            "actionability": 9,
+            "voice": 9,
+            "structure": 9,
+            "code": 8
+          },
+          "issues": [
+            "Replace \u201cInvalid or nonfinite residual mass raises an error rather than silently switching to target sampling. In a serving engine, that error should trigger recovery from committed state.\u201d Explain that an already-observed rejection requires completing the residual correction using valid distributions. Recompute or reconstruct the required target and retained proposal distributions, then finish that correction; if this cannot be done reliably, terminate the request rather than claim exact vanilla recovery at that position.",
+            "Qualify \u201cFallback is a state transition. Stop speculative work, discard tentative suffixes, retain the committed token ledger, and continue vanilla target sampling.\u201d State that routine fallback should occur at a completed verification-iteration boundary, before beginning another proposal/acceptance decision. In-flight work must be completed correctly or handled by a recovery procedure that preserves the pending conditional sampling decision. Cache reconstruction alone does not resolve a pending rejection.",
+            "Extend the existing example, without adding another code block or exceeding the code budget, with a small vanilla continuation path selected at a completed iteration boundary. Reuse the committed tokens, respect EOS and the output cap, and keep residual failures separate from ordinary disablement. Add a brief explanation that the toy demonstrates safe boundary switching, not recovery from an unresolved rejection or a serving-engine cache failure."
+          ]
+        },
+        {
+          "score": 9,
+          "rubric": {
+            "insight": 10,
+            "correctness": 9,
+            "tradeoffs": 10,
+            "actionability": 9,
+            "voice": 9,
+            "structure": 9,
+            "code": 9
+          },
+          "issues": [
+            "Non-blocking: The requested internal links to the KV-cache and vLLM tuning articles are missing. Add them where committed-prefix cache reuse and offered-load benchmarking are discussed, using verified site URLs rather than guessed slugs.",
+            "Non-blocking: The example has typed decoder inputs but leaves probability helpers, sample(), and return values unannotated. Adding those annotations would better match the code brief without expanding the example materially.",
+            "Non-blocking: Confirm that the publishing environment registers PullQuote and Callout and supports code-fence title metadata. Their use is reasonable, but rendering depends on the site's MDX configuration."
+          ]
+        }
+      ],
+      "log": [
+        "[team-1/PM#1] brief ready: 'Speculative Decoding: Small Draft Models, Same Outputs' [Infra/Practitioner/Deep dive]",
+        "[team-1/Researcher#1] research done, 4 sources",
+        "[team-1/Architect#1] architect brief ready (1120 words)",
+        "[team-1/Writer#1] draft written (2475 words)",
+        "[team-1/Editor#1] edit pass done",
+        "[team-1/Designer#1] layout pass done, cover generated, 1 diagram(s)",
+        "[team-1/Reviewer#1] score 6/10 -> changes requested",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Tester#1] style issues: ['a code block is 174 lines; cut it to under ~90 lines that teach the point (drop CLI/option plumbing)']",
+        "[team-1/Editor#1] revised per review",
+        "[team-1/Reviewer#1] score 8/10 -> changes requested",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Editor#1] revised per review",
+        "[team-1/Reviewer#1] score 9/10 -> APPROVED",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Publisher] PR #8 opened"
+      ]
+    }
+  ]
+}

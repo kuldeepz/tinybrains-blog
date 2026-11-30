@@ -345,9 +345,9 @@
     },
     {
       "id": "T010",
-      "title": "Speculative Decoding in Production: Small Draft Models, Same Outputs",
+      "title": "Speculative Decoding: Small Draft Models, Same Distribution",
       "notes": "Owner's idea: Speculative decoding in production: drafting with small models to cut decode latency without changing output distributions\nExplain how speculative decoding pairs a small draft model with a larger target model to reduce decode latency while preserving the target model's output distribution. Cover drafting strategy, acceptance and verification, batching and serving constraints, and how to measure latency, throughput, and quality. Readers should be able to decide whether speculative decoding fits their serving stack and design a safe rollout. Verify claims about distribution preservation, speedup, and production overhead against your model, hardware, and workload.",
-      "status": "in_progress",
+      "status": "in_review",
       "tags": [
         "speculative-decoding",
         "llm-inference",
@@ -357,9 +357,9 @@
       ],
       "source": "ideas.txt",
       "created": "2026-11-19T10:22:56Z",
-      "updated": "2026-11-30T12:42:41Z",
-      "slug": null,
-      "pr": null,
+      "updated": "2026-11-30T12:51:35Z",
+      "slug": "speculative-decoding-small-draft-models-same-outputs",
+      "pr": 8,
       "url": null,
       "private_files": false,
       "history": [
@@ -370,6 +370,10 @@
         {
           "at": "2026-11-30T12:42:41Z",
           "status": "in_progress"
+        },
+        {
+          "at": "2026-11-30T12:51:35Z",
+          "status": "in_review"
         }
       ],
       "files": []
