@@ -1,0 +1,395 @@
+---
+title: 'GPU Memory Budgets for LLM Inference: Weights, KV Cache, Activations'
+description: Calculate resident weights and KV cache, budget runtime peaks and safety headroom, and set admission limits before deploying LLM inference.
+date: 2026-12-02
+topic: Infra
+level: Practitioner
+type: Tutorial
+tags:
+- llm-inference
+- gpu-memory
+- kv-cache
+- quantization
+- capacity-planning
+- vllm
+tldr: Provision against peak serving memory, not checkpoint size. Calculate resident weights and KV analytically, then measure transient peaks and persistent overhead on the target stack. Separate physical cache allocation from logical occupancy to avoid double-counting. Enforce retained-token and scheduler-step limits, with safety headroom above the physical peak.
+takeaways:
+- Count unique GPU-resident weight tensors, not active MoE parameters or checkpoint bytes.
+- An exact weight-byte override must include all resident weight components and replaces the parameter estimate.
+- Budget retained KV tokens separately from scheduler-step workspace.
+- Compare raw memory plus safety headroom against visible device capacity.
+- A calculator fit verdict is an analytical decision, not deployment certification.
+cover: covers/gpu-memory-budgets-for-llm-inference-weights-kv-cache-activations.svg
+sources:
+- title: NVIDIA H100 Tensor Core GPU product page
+  url: https://www.nvidia.com/en-us/data-center/h100/
+- title: NVIDIA H200 Tensor Core GPU product page
+  url: https://www.nvidia.com/en-us/data-center/h200/
+- title: NVIDIA L40S GPU product page
+  url: https://www.nvidia.com/en-us/data-center/l40s/
+- title: vLLM documentation
+  url: https://docs.vllm.ai/
+- title: Llama 3 model page / technical overview
+  url: https://ai.meta.com/llama/
+- title: FlashAttention repository and docs
+  url: https://github.com/Dao-AILab/flash-attention
+- title: TensorRT-LLM documentation
+  url: https://nvidia.github.io/TensorRT-LLM/
+- title: NVIDIA CUDA Caching Allocator / memory management guidance
+  url: https://pytorch.org/docs/stable/notes/cuda.html
+author: Kuldeep Rao
+draft: false
+version: 1
+---
+
+Provisioning an LLM server against checkpoint size is how you get a model that loads cleanly and then falls over under real traffic. The number that matters is not “can it start,” but “can it survive the worst live batch you will actually admit?” That is a memory-budgeting problem, not a model-loading problem.
+
+**Budget against peak serving memory, not checkpoint size; calculate weights and KV analytically, then measure the remaining memory on the target serving stack.** Startup success is not the deployment contract. Admission limits are.
+
+## Define the serving envelope before choosing hardware
+
+Fix the serving envelope first: model variant, precision, max input length, max output length, batching policy, scheduler limits, and runtime backend. Otherwise you are comparing a static artifact on disk with a live system that carries resident weights, KV cache, transient activations, allocator padding, graph pools, and communication buffers.
+
+The budget has four buckets:
+
+- **Resident weights**: mostly fixed after load.
+- **KV cache**: logical occupancy grows with retained tokens; physical allocation may be a fixed pool.
+- **Transient activations and workspaces**: spike with backend, batch shape, and kernel choice.
+- **Persistent runtime overhead**: CUDA context, graph pools, communication buffers, allocator slack, and device-resident metadata.
+
+Additional safety headroom sits outside those occupied-memory buckets. It is capacity you deliberately leave unused, not another allocation.
+
+## Count resident tensors, not advertised parameters
+
+Weight memory is first-order simple:
+
+```text
+weight_bytes ≈ resident_parameter_count × bytes_per_parameter + format overhead
+```
+
+The traps are the details.
+
+- **Tied embeddings**: count shared input/output tensors once. If an architectural calculation counts both matrices, correct that count before using it.
+- **MoE**: active parameters per token are a compute metric. Residency is the full set of GPU-resident experts, not the active subset.
+- **Multimodal models**: include resident image, audio, or video encoder weights.
+- **Quantization**: nominal bit width is not runtime storage. Scales, zero-points, group metadata, and dequantization paths make effective bytes per parameter format-specific.
+
+For the illustrative 8.0B-parameter decoder-only model used below, assume no separate encoder and tied embeddings already counted once:
+
+- BF16 or FP16 weights: 8.0B × 2 bytes = **16.0 GB**
+- FP32 weights: 8.0B × 4 bytes = **32.0 GB**
+
+**ILLUSTRATIVE ASSUMPTION: at 0.50–0.65 effective bytes/parameter, 8.0B resident parameters occupy 4.0–5.2 GB. Obtain the effective storage from the exact format and runtime.**
+
+When effective bytes per parameter already includes format metadata, do not add that metadata again. Disk size and GPU-resident size are not interchangeable.
+
+## KV cache is what grows with traffic
+
+The usual formula for standard K/V storage is:
+
+```text
+KV_bytes ≈ 2 × num_layers × kv_heads × head_dim × sequence_length × batch_size × bytes_per_element
+```
+
+The factor of 2 is for K and V. For BF16 or FP16 cache, bytes per element is 2.
+
+For an illustrative 8B-class Llama-style model, assume:
+
+- 32 layers
+- hidden size 4096
+- 32 attention heads
+- head dimension 128
+- GQA with 8 KV heads
+- KV dtype is 2 bytes
+
+These are example dimensions, not a configuration source for an arbitrary checkpoint. Read the exact checkpoint configuration for layer count, attention heads, KV heads, and head dimension; confirm how the runtime stores them.
+
+The per-token KV footprint is:
+
+```text
+2 × 32 × 8 × 128 × 2 = 131,072 bytes/token
+```
+
+That is **128 KiB per token** per live sequence.
+
+For comparison, keeping the same layer and head dimensions:
+
+| Attention layout | KV heads | Per-token KV |
+|---|---:|---:|
+| MQA | 1 | 16 KiB |
+| GQA | 8 | 128 KiB |
+| MHA | 32 | 512 KiB |
+
+The MQA check is:
+
+```text
+2 × 32 × 1 × 128 × 2 = 16,384 bytes/token
+16,384 × 8,192 / 1,073,741,824 = 0.125 GiB/request
+```
+
+At 2,048 tokens:
+
+- **GQA**: 256 MiB per request
+- **MHA**: 1.0 GiB per request
+
+At 8,192 tokens:
+
+- **GQA**: 1.0 GiB per request
+- **MHA**: 4.0 GiB per request
+
+**Concurrency alone is an inadequate admission unit.** Four short requests and four near-context-limit requests do not consume the same memory. Budget live cached tokens, and separately bound tokens processed per scheduler step.
+
+For heterogeneous requests:
+
+```text
+KV ≈ 2 × L × H_KV × D × b_KV × Σ_i S_i
+```
+
+Each `S_i` includes retained prompt and generated tokens. Chunked prefill can lower scheduler-step activation peaks, but it does not lower eventual retained KV for the same completed context.
+
+<PullQuote>Peak serving memory is a traffic property, not a model property.</PullQuote>
+
+### Paged cache changes packing, not math
+
+PagedAttention and similar paging schemes reduce fragmentation and allocator waste. They do not erase the underlying KV bytes required for live tokens. Block rounding and retained prefix-cache blocks still consume capacity; consult the chosen runtime’s [cache and serving documentation](https://docs.vllm.ai/).
+
+Allocated cache is not occupied cache. A runtime can reserve a large pool at startup, leaving device memory flat while free KV blocks disappear. Admission must check usable blocks, including rounding and retained shared prefixes, rather than infer cache availability from GPU free bytes.
+
+### MLA is architecture-specific, not a drop-in KV formula
+
+For MLA-style models, the cache can store latent representations instead of ordinary K/V tensors. Use the exact model configuration and the backend’s documented layout, such as the supported implementation described in [TensorRT-LLM documentation](https://nvidia.github.io/TensorRT-LLM/). Include every retained latent or positional component; an implementation that materializes expanded tensors has a different budget.
+
+### Sliding windows require per-layer accounting
+
+If some layers use sliding-window attention, retained context is capped for those layers only. The total KV budget is a per-layer sum, not a single global length multiplier. Savings require the runtime to actually evict old tokens.
+
+## Transient activations are measured, not guessed
+
+Inference activations do not accumulate like training activations. Layer-local intermediates can be reused instead of retaining a full backward graph.
+
+One hidden-state intermediate scales approximately as:
+
+```text
+B_step × T_step × H × element_bytes
+```
+
+For a rectangular scheduler batch, this estimates one tensor: step batch size times tokens per sequence times hidden width times element size. Packed execution instead uses the total scheduled tokens. MLP expansion, attention kernels, overlapping buffer lifetimes, and reuse determine the actual peak; this is not a total activation-memory formula.
+
+Attention implementation matters; see [FlashAttention’s implementation documentation](https://github.com/Dao-AILab/flash-attention). Allocator allocated and reserved memory are also different quantities, as explained in [PyTorch CUDA memory management](https://pytorch.org/docs/stable/notes/cuda.html).
+
+A practical shorthand is:
+
+```text
+total_memory ≈ weights + KV + measured_transient_peak + runtime_reserve
+```
+
+Make those terms disjoint before adding them:
+
+1. **Persistent allocations** include weights, persistent overhead, and any allocated KV pool.
+2. **Incremental transient peak** is workspace above that baseline. Persistent graph pools belong in the baseline, not both buckets.
+3. **Additional safety headroom** remains unused above the resulting physical peak.
+
+For a preallocated pool, substitute allocated pool capacity for `KV` in the physical sum. Separately check whether live tokens fit its usable blocks. Do not add analytical live KV to a device peak that already includes the pool.
+
+For dynamically allocated cache, occupied KV plus allocation slack is the physical cache term. An end-to-end measured device peak already includes the allocations present at that instant: reconcile its components rather than adding them again.
+
+## Fit the configuration before you deploy it
+
+Assume a **hypothetical 24 GiB visible device capacity**. Before using that envelope on a real host, verify the exact SKU or MIG slice, competing processes, and driver/runtime reservations with target-host metrics and current vendor documentation. Product specifications such as [NVIDIA H100](https://www.nvidia.com/en-us/data-center/h100/), [H200](https://www.nvidia.com/en-us/data-center/h200/), and [L40S](https://www.nvidia.com/en-us/data-center/l40s/) describe hardware capacity, not your application’s available budget.
+
+For the calculation, leave 2 GiB unused as safety headroom, giving a **22 GiB planning ceiling**. Use the FP16 weights and GQA dimensions above.
+
+**ILLUSTRATIVE ASSUMPTIONS:** incremental transient allowances are 2.0 or 3.5 GiB; persistent overhead is 1.5 GiB. This table budgets logical KV without an additional preallocated pool.
+
+| Concurrent sequences × live tokens each | Weights | Logical KV | Transient allowance | Persistent overhead | Total | Under 22 GiB? |
+|---|---:|---:|---:|---:|---:|---|
+| 1 × 2,048 | 14.90 | 0.25 | 2.00 | 1.50 | 18.65 | Yes |
+| 4 × 2,048 | 14.90 | 1.00 | 2.00 | 1.50 | 19.40 | Yes |
+| 4 × 8,192 | 14.90 | 4.00 | 3.50 | 1.50 | 23.90 | No |
+
+All values are GiB. Weight conversion is `16,000,000,000 / 1,073,741,824 ≈ 14.90`. For the largest point, `14.90 + 4.00 + 3.50 + 1.50 = 23.90 GiB`, exceeding the planning ceiling.
+
+These are analytical fit decisions under the supplied allowances, not deployment certification. Replace the allowances with reconciled target-stack measurements. With a preallocated cache, replace logical KV with the actual pool allocation and perform a separate block-capacity check.
+
+## Capacity planning fails by admission, not by loading
+
+<Callout type="warning" title="Failure modes and rollback">
+- **Loads, then OOMs on long prompts** → prefill workspace exceeds startup profile → cap scheduled prefill tokens and verify chunking.
+- **OOM after a backend or kernel change** → workspace or graph pools changed → restore the validated stack configuration and repeat profiling.
+- **Failures appear as traffic shifts to long sessions** → retained KV exceeds admission assumptions → enforce live-token capacity and output-length limits.
+- **Requests stall while GPU memory looks flat** → preallocated KV pool exhausted → inspect free blocks and preemptions; reduce retained-token admission.
+- **One tensor-parallel rank OOMs** → asymmetric residency or replication → budget each rank, not aggregate GPU memory.
+
+After an OOM or occupancy regression, restore previously validated context, concurrency, and scheduler-token limits. Clearing cache does not make an oversized admission envelope safe.
+</Callout>
+
+## Use the lever that attacks the dominant term
+
+| Option | Memory effect | Cost / risk | Choose when |
+|---|---|---|---|
+| Weight quantization | Smaller resident weights; KV usually unchanged | Quality validation, metadata, dequant workspace | Weights dominate |
+| GQA or MQA model | Fewer stored KV heads | Model change; cannot toggle arbitrary checkpoints | Long-context concurrency dominates |
+| MLA model/runtime | Different compressed cache layout | Backend may materialize expanded tensors | Documented implementation supports compact caching |
+| Paged cache | Better packing; unchanged logical bytes per token | Block rounding, retained prefix blocks | Request lengths are heterogeneous |
+| Continuous batching | Dynamic utilization, not intrinsic compression | Variable live-token and prefill peaks | Admission limits are enforceable |
+| Speculative decoding | Separate draft models add resident weights and cache; other methods have different persistent and verification-buffer requirements | Method- and acceptance-dependent benefit; budget the chosen runtime implementation | Throughput benefit justifies its memory |
+| Tensor parallelism | Shards some weights and cache | Interconnect, replication, communication buffers | Single-device budget fails; verify every rank |
+
+Use quantization when weights dominate, GQA or MQA when KV dominates, and paging when packing waste dominates. Tensor parallelism is not simple division: replicated tensors, KV-head placement, and communication buffers prevent assuming every category shrinks by the GPU count.
+
+## Build the calculator, then verify on the real stack
+
+The calculator counts `resident_params` as unique resident tensors, including resident encoders and experts. Tied tensors must already be counted once; it does not subtract embeddings. `bytes_per_param` is effective storage including metadata.
+
+For heterogeneous formats, pass `exact_gpu_resident_bytes` to `weight_bytes`. This nonnegative integer **replaces** the parameter-derived estimate and must include **all resident weight components**: decoder, resident experts and encoders, and weight-format metadata. Use the same device or rank scope as the rest of the budget. MoE active parameters remain informational and may be model-wide even when residency is per-rank.
+
+MHA and MQA modes compare hypothetical layouts; they do not modify a checkpoint. The supplied KV-head configuration must still be legal. MLA is opt-in: supply documented total cache bytes per token per layer and explicitly include `"mla"` in `modes`. No MLA storage value is assumed.
+
+```python title="gpu_memory_budget.py"
+from dataclasses import dataclass, replace
+from math import ceil, isfinite
+
+GIB = 1024 ** 3
+
+def integer(name, value, minimum=1):
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+    return value
+
+def number(name, value, positive=False):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be numeric")
+    if not isfinite(value) or value < 0 or (positive and value == 0):
+        raise ValueError(f"{name} must be finite and {'positive' if positive else 'nonnegative'}")
+    return value
+
+@dataclass(frozen=True)
+class ModelSpec:
+    resident_params: int  # Unique resident tensors; tied tensors counted once.
+    bytes_per_param: float  # Effective storage, including format metadata.
+    num_layers: int
+    attention_heads: int
+    kv_heads: int
+    head_dim: int
+    kv_bytes_per_elem: int = 2
+    moe_active_params: int | None = None  # Informational; scope may differ.
+    mla_bytes_per_token_per_layer: int | None = None
+
+def weight_bytes(spec: ModelSpec, exact_gpu_resident_bytes: int | None = None) -> int:
+    if spec.moe_active_params is not None:
+        integer("moe_active_params", spec.moe_active_params, 0)
+    if exact_gpu_resident_bytes is not None:
+        return integer("exact_gpu_resident_bytes", exact_gpu_resident_bytes, 0)
+    integer("resident_params", spec.resident_params)
+    number("bytes_per_param", spec.bytes_per_param, positive=True)
+    return ceil(spec.resident_params * spec.bytes_per_param)
+
+def kv_bytes(spec: ModelSpec, batch_size: int, seq_len: int, mode: str = "gqa") -> int:
+    if mode not in ("mha", "gqa", "mqa", "mla"):
+        raise ValueError("unknown KV mode")
+    for name in ("num_layers", "attention_heads", "kv_heads", "head_dim", "kv_bytes_per_elem"):
+        integer(name, getattr(spec, name))
+    integer("batch_size", batch_size)
+    integer("seq_len", seq_len)
+    if spec.kv_heads > spec.attention_heads or spec.attention_heads % spec.kv_heads:
+        raise ValueError("KV heads must divide attention heads and not exceed them")
+    if mode == "mla":
+        per_layer = integer("documented MLA cache bytes", spec.mla_bytes_per_token_per_layer)
+        return batch_size * seq_len * spec.num_layers * per_layer
+    heads = spec.attention_heads if mode == "mha" else (1 if mode == "mqa" else spec.kv_heads)
+    return 2 * spec.num_layers * heads * spec.head_dim * batch_size * seq_len * spec.kv_bytes_per_elem
+
+def total_gib(weight_b: int, cache_b: int, transient_gib: float,
+              persistent_gib: float, reserve_gib: float = 0.0) -> float:
+    integer("weight_b", weight_b, 0)
+    integer("cache_b", cache_b, 0)
+    for name, value in (("transient", transient_gib), ("persistent", persistent_gib),
+                        ("reserve", reserve_gib)):
+        number(name, value)
+    return (weight_b + cache_b) / GIB + transient_gib + persistent_gib + reserve_gib
+
+def print_serving_points(spec: ModelSpec, weight_b: int, visible_capacity_gib: float,
+                         safety_headroom_gib: float, modes=("mha", "gqa", "mqa")) -> None:
+    number("visible_capacity_gib", visible_capacity_gib, positive=True)
+    number("safety_headroom_gib", safety_headroom_gib)
+    print("Analytical fit decisions under supplied allowances; not deployment certification.")
+    print(f"Visible capacity: {visible_capacity_gib:g} GiB; safety headroom: {safety_headroom_gib:g} GiB")
+    print("Mode  Batch  Tokens  Raw GiB  Budgeted GiB  Fit")
+    for batch, length, transient in ((1, 2048, 2.0), (4, 2048, 2.0), (4, 8192, 3.5)):
+        for mode in modes:
+            cache = kv_bytes(spec, batch, length, mode)
+            raw = total_gib(weight_b, cache, transient, 1.5)
+            budgeted = total_gib(weight_b, cache, transient, 1.5, safety_headroom_gib)
+            fit = "Yes" if budgeted <= visible_capacity_gib else "No"
+            print(f"{mode.upper():4}  {batch:5}  {length:6}  {raw:7.2f}  {budgeted:12.2f}  {fit}")
+
+def rejects(call):
+    try:
+        call()
+    except ValueError:
+        return True
+    return False
+
+if __name__ == "__main__":
+    spec = ModelSpec(8_000_000_000, 2.0, 32, 32, 8, 128)
+    assert kv_bytes(spec, 1, 1) == 131_072
+    assert kv_bytes(spec, 1, 8192, "mqa") / GIB == 0.125
+    assert rejects(lambda: kv_bytes(spec, 1, 1, "unknown"))
+    assert rejects(lambda: kv_bytes(replace(spec, kv_heads=7), 1, 1))
+    assert rejects(lambda: kv_bytes(replace(spec, kv_heads=64), 1, 1))
+    assert rejects(lambda: kv_bytes(spec, True, 1))
+    print_serving_points(spec, weight_bytes(spec), visible_capacity_gib=24.0,
+                         safety_headroom_gib=2.0)
+```
+
+The printed comparison is:
+
+```text
+Mode  Batch  Tokens  Raw GiB  Budgeted GiB  Fit
+MHA       1    2048    19.40         21.40  Yes
+GQA       1    2048    18.65         20.65  Yes
+MQA       1    2048    18.43         20.43  Yes
+MHA       4    2048    22.40         24.40  No
+GQA       4    2048    19.40         21.40  Yes
+MQA       4    2048    18.53         20.53  Yes
+MHA       4    8192    35.90         37.90  No
+GQA       4    8192    23.90         25.90  No
+MQA       4    8192    20.40         22.40  Yes
+```
+
+`cache_b` means physical cache allocation when budgeting a pool, not occupied KV added on top of that pool. `persistent_gib` excludes weights and cache; `reserve_gib` is additional safety headroom. For mixed request lengths, standard logical KV is `kv_bytes(spec, 1, sum(retained_lengths))`.
+
+## Verify peaks and occupancy before enforcing limits
+
+Use current [vLLM](https://docs.vllm.ai/) or [TensorRT-LLM](https://nvidia.github.io/TensorRT-LLM/) documentation for backend flags, pool behavior, and metric names.
+
+1. **Record the baseline.** Capture visible capacity, competing allocations, and per-rank startup allocations. Identify persistent weights, overhead, and cache-pool capacity.
+2. **Exercise initialization.** Include loading, warmup, and graph capture. Loading or capture can exceed steady-state serving memory.
+3. **Drive the intended envelope.** Use bounded long-prefill bursts and sustained mixed prompt/output lengths up to intended admission limits. Include retained long sessions, not just short completed requests.
+4. **Record both bytes and blocks.** Capture device peaks, allocator allocated/reserved memory, KV-block occupancy, free blocks, and preemptions on every rank. Device sampling can miss short peaks; preallocated pools require runtime occupancy metrics. Framework allocator metrics can omit external allocations.
+5. **Reconcile the budget.** Separate persistent allocation from incremental workspace. Count pools once, check logical demand against usable blocks, and add safety headroom above the physical peak.
+6. **Enforce and repeat.** Set context, output, concurrency, live-token, and scheduler-token limits. `max_seq_len` and `max_batch_size` are conceptual limits here, not verified backend flags. Repeat verification after model, runtime, driver, kernel, quantization, or scheduling changes.
+
+## What most teams get wrong
+
+- **Using active MoE parameters as residency.** Count resident expert weights, not only activated experts.
+- **Equating checkpoint size with GPU bytes.** Account for runtime packing, metadata, and unique tensors.
+- **Treating weight quantization as KV quantization.** Verify them separately; they can use different dtypes.
+- **Adding cache or overhead twice.** A measured device peak may already include the entire pool and graph allocations.
+- **Assuming tensor parallelism divides memory cleanly.** Inspect per-rank residency and peaks.
+
+## Decision checklist
+
+- Count unique resident parameters and obtain exact effective weight storage.
+- Budget retained prompt plus generated tokens, including cache-block slack.
+- Bound scheduler-step tokens separately from retained context.
+- Verify initialization and serving peaks on every rank.
+- Enforce both physical-memory and usable-KV-block limits.
+- Keep validated rollback limits ready before rollout.
+
+Weights determine whether a model loads; live tokens and runtime peaks determine whether it survives traffic. Inspect, calculate, measure, reserve, enforce, and repeat after changes.
+
+## Adjacent reading
+
+- How KV Cache Speeds Up LLM Inference Without Recomputing Past Tokens
+- Serving Open-Weight Models with vLLM: TTFT vs Throughput Tuning
