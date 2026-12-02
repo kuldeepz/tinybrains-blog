@@ -3,6 +3,7 @@ import { render } from 'astro:content';
 import Base from '../../layouts/Base.astro';
 import Cover from '../../components/Cover.astro';
 import VideoEmbed from '../../components/VideoEmbed.astro';
+import CodeLink from '../../components/CodeLink.astro';
 import { mdxComponents } from '../../components/mdx';
 import { SITE } from '../../config';
 import { url, absUrl } from '../../lib/url';
@@ -87,6 +88,7 @@ const statusPrefix = d.updated ? 'Updated' : 'Published';
           <p><span id="tldr-text" data-full={d.tldr}>{d.tldr}</span><span class="cursor" id="tldr-cur" hidden aria-hidden="true"></span></p>
         </div>
         {d.youtube && <VideoEmbed id={d.youtube} title={d.title} />}
+        {d.code && <CodeLink folder={d.code} />}
 
         {toc.length > 0 && (
           <div class="tocm" data-pagefind-ignore>

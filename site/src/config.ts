@@ -10,6 +10,8 @@ export const SITE = {
   /** Canonical public URL of the deployed site (including the GitHub Pages base path). */
   url: 'https://kuldeepz.github.io/tinybrains-blog',
   lang: 'en',
+  /** Public repo that holds each tutorial's runnable example code, one folder per post (named after the post's slug). */
+  examplesRepo: 'kuldeepz/tinybrains-examples',
 
   /** Home hero headline. The last two words get the violet → cyan gradient. */
   heroHeadline: 'Build AI systems that hold up in production.',

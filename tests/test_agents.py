@@ -521,6 +521,34 @@ class TestPostVideo(unittest.TestCase):
         self.assertFalse(video.set_video("T009", "Ioch_xZfack", tg))   # not a published topic
         self.assertEqual(self.post.read_text(), before)
 
+    def test_code_folder_lands_in_frontmatter_and_tracker(self):
+        from agents import video
+        sent = []
+        tg = mock.Mock(); tg.send = sent.append
+        self.assertTrue(video.set_video("T001", "Ioch_xZfack", tg))
+        self.assertTrue(video.set_code("t001", "kv-cache", tg))
+        text = self.post.read_text()
+        self.assertTrue(text.startswith('---\ntitle: KV cache\nversion: 1\nyoutube: "Ioch_xZfack"\ncode: "kv-cache"\n---\n'))
+        self.assertTrue(text.endswith("body with --- inside\n"))
+        self.assertEqual(Tracker().get("T001")["code"], "kv-cache")
+        video.set_code("T001", "kv-cache-2", tg)                         # a re-made example replaces, never duplicates
+        self.assertEqual(self.post.read_text().count("code:"), 1)
+        self.assertIn("Example code linked", sent[-1])
+        for bad in ("../x", "A B", "", "x" * 130, "UPPER"):
+            before = self.post.read_text()
+            self.assertFalse(video.set_code("T001", bad, tg), bad)
+            self.assertEqual(self.post.read_text(), before)
+        self.assertFalse(video.set_code("T009", "kv-cache", tg))         # not a published topic
+
+    def test_code_event_is_routed(self):
+        import asyncio
+        from agents import cli
+        with mock.patch.object(cli, "set_code") as sc, mock.patch.object(cli, "set_video") as sv:
+            asyncio.run(cli.handle_event({"kind": "code", "topic": "T001", "folder": "kv-cache"}))
+        sc.assert_called_once()
+        self.assertEqual(sc.call_args.args[:2], ("T001", "kv-cache"))
+        sv.assert_not_called()
+
     def test_published_post_requests_video_once(self):
         from agents import video
         calls = []
@@ -541,5 +569,7 @@ class TestPostVideo(unittest.TestCase):
         from agents.roles.tester import frontmatter
         p = Post(topic={"id": "T001"}, team="team-1")
         p.slug, p.brief, p.meta = "kv-cache", {"title": "KV"}, {"title": "KV"}
-        p.rewrite_of = {"slug": "kv-cache", "date": "2026-11-13", "version": 1, "youtube": "Ioch_xZfack"}
-        self.assertIn('youtube: Ioch_xZfack', frontmatter(p))
+        p.rewrite_of = {"slug": "kv-cache", "date": "2026-11-13", "version": 1, "youtube": "Ioch_xZfack", "code": "kv-cache"}
+        fm = frontmatter(p)
+        self.assertIn('youtube: Ioch_xZfack', fm)
+        self.assertIn('code: kv-cache', fm)                    # ...and the link to its example code

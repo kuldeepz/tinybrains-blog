@@ -1,0 +1,23 @@
+---
+// Link to the post's runnable example code (a folder in the public examples repo).
+import { SITE } from '../config';
+interface Props { folder: string }
+const { folder } = Astro.props;
+const href = `https://github.com/${SITE.examplesRepo}/tree/main/${folder}`;
+---
+<aside class="codelink card" data-pagefind-ignore>
+  <span class="cl-ico" aria-hidden="true">{'</>'}</span>
+  <span class="cl-txt"><b>Run the code from this post</b><small>Tests and a demo, written and run by an AI agent. Clone it and try it yourself.</small></span>
+  <a class="cl-go" href={href} rel="noopener" target="_blank">View on GitHub ↗</a>
+</aside>
+
+<style>
+  .codelink { display: flex; align-items: center; gap: 14px; margin: 18px 0; padding: 14px 16px; }
+  .cl-ico { font: 600 15px var(--mono); color: var(--link); flex: none; }
+  .cl-txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .cl-txt b { color: var(--tx); font-size: 15px; }
+  .cl-txt small { color: var(--mut); font-size: 13px; line-height: 1.4; }
+  .cl-go { flex: none; font: 500 12.5px var(--mono); color: var(--link); text-decoration: none; white-space: nowrap; }
+  .cl-go:hover { text-decoration: underline; }
+  @media (max-width: 560px) { .codelink { flex-wrap: wrap; } .cl-go { margin-left: 28px; } }
+</style>
