@@ -3,7 +3,7 @@ name: Agents
 # (step env blocks are printed in public logs). Uploads stay in Telegram and are only read into memory.
 on:
   repository_dispatch:
-    types: [telegram, video, code]   # video/code = the video pipeline reporting a post's YouTube id or example-code folder
+    types: [telegram, video, code, codevideo]   # video/code = the video pipeline reporting a post's YouTube id or example-code folder
   push:   # owner commits one-line ideas in ops/ideas.txt; the bot's own commits (GITHUB_TOKEN) never re-trigger
     branches: [main]
     paths: [ops/ideas.txt]

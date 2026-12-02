@@ -88,6 +88,7 @@ const statusPrefix = d.updated ? 'Updated' : 'Published';
           <p><span id="tldr-text" data-full={d.tldr}>{d.tldr}</span><span class="cursor" id="tldr-cur" hidden aria-hidden="true"></span></p>
         </div>
         {d.youtube && <VideoEmbed id={d.youtube} title={d.title} />}
+        {d.codeVideo && <VideoEmbed id={d.codeVideo} title={`${d.title}: an AI agent builds the code`} label="an AI agent builds the code, step by step" />}
         {d.code && <CodeLink folder={d.code} />}
 
         {toc.length > 0 && (

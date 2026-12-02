@@ -22,6 +22,7 @@ const posts = defineCollection({
     draft: z.boolean().default(false),
     version: z.number().default(1),
     code: z.string().regex(/^[a-z0-9][a-z0-9-]{0,120}$/).optional(),   // folder of the post's example code in SITE.examplesRepo
+    codeVideo: z.string().regex(/^[A-Za-z0-9_-]{11}$/).optional(),   // the agent-coding video of the post
     youtube: z.string().regex(/^[A-Za-z0-9_-]{11}$/).optional(),   // the post's video, added after it's on YouTube
   }),
 });

@@ -107,6 +107,8 @@ def frontmatter(post: Post) -> str:
     }
     if (post.rewrite_of or {}).get("youtube"):
         fm["youtube"] = str(post.rewrite_of["youtube"])     # a rewrite keeps the post's video
+    if (post.rewrite_of or {}).get("codeVideo"):
+        fm["codeVideo"] = str(post.rewrite_of["codeVideo"])
     if (post.rewrite_of or {}).get("code"):
         fm["code"] = str(post.rewrite_of["code"])           # ...and its example code link
     if post.rewrite_of:

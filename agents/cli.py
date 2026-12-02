@@ -25,7 +25,7 @@ from .roles.head import Head
 from .settings import ROOT, SITE_URL, env
 from .telegram import Telegram, esc
 from .topics import Tracker
-from .video import request_video, set_code, set_video
+from .video import request_video, set_code, set_code_video, set_video
 
 log = logging.getLogger("tb.cli")
 ID_RE = re.compile(r"^T\d{3,}$", re.I)
@@ -119,6 +119,9 @@ async def handle_event(payload: dict) -> None:
 
     if kind == "video":                                # from the video pipeline: the post's video is on YouTube
         set_video(str(payload.get("topic", "")), str(payload.get("youtube", "")), tg)
+        return
+    if kind == "codevideo":                            # from the video pipeline: the agent coding video is on YouTube
+        set_code_video(str(payload.get("topic", "")), str(payload.get("youtube", "")), tg)
         return
     if kind == "code":                                 # from the video pipeline: the post's example code is in the examples repo
         set_code(str(payload.get("topic", "")), str(payload.get("folder", "")), tg)

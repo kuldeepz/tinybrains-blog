@@ -3,6 +3,7 @@
     published post --finalize--> repository_dispatch "blog" to VIDEO_REPO (secret VIDEO_DISPATCH_TOKEN)
     video published --VIDEO_REPO--> repository_dispatch "video" here {topic, youtube} --> set_video(): frontmatter + redeploy
     example code pushed to the examples repo --> repository_dispatch "code" here {topic, folder} --> set_code(): same
+    agent coding video published --> repository_dispatch "codevideo" here {topic, youtube} --> set_code_video(): same
 
 The other repo's name lives in the VIDEO_REPO repo variable, not in this public code.
 """
@@ -89,6 +90,16 @@ def set_video(topic_id: str, video_id: str, tg: Telegram | None = None) -> bool:
         log.warning("bad video event")
         return False
     return _attach(topic_id, "youtube", video_id, tg, "video", "🎬 Video added to", f"https://youtu.be/{video_id}\n")
+
+
+def set_code_video(topic_id: str, video_id: str, tg: Telegram | None = None) -> bool:
+    """The agent-coding video of the post ("watch the agent build it") is on YouTube."""
+    tg = tg or Telegram()
+    topic_id = str(topic_id).upper()
+    if not TOPIC.match(topic_id) or not YT_ID.match(str(video_id)):
+        log.warning("bad code video event")
+        return False
+    return _attach(topic_id, "codeVideo", video_id, tg, "coding video", "🧑‍💻 Coding video added to", f"https://youtu.be/{video_id}\n")
 
 
 def set_code(topic_id: str, folder: str, tg: Telegram | None = None) -> bool:

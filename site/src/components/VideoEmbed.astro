@@ -1,15 +1,15 @@
 ---
 // The post's 5-minute video. Click-to-load: nothing from YouTube runs (no iframe, no cookies) until the reader presses play,
 // then a youtube-nocookie player replaces the thumbnail.
-interface Props { id: string; title: string }
-const { id, title } = Astro.props;
+interface Props { id: string; title: string; label?: string }
+const { id, title, label = 'the 5-minute version' } = Astro.props;
 ---
 <figure class="vid card" data-pagefind-ignore>
   <button type="button" class="vid-play" data-vid={id} aria-label={`Play the video: ${title}`}>
     <img src={`https://i.ytimg.com/vi/${id}/hqdefault.jpg`} alt="" loading="lazy" decoding="async" width="480" height="360" />
     <span class="vid-btn" aria-hidden="true">▶</span>
   </button>
-  <figcaption><span><b>▶ Watch</b> · the 5-minute version</span><a href={`https://youtu.be/${id}`} rel="noopener" target="_blank">YouTube ↗</a></figcaption>
+  <figcaption><span><b>▶ Watch</b> · {label}</span><a href={`https://youtu.be/${id}`} rel="noopener" target="_blank">YouTube ↗</a></figcaption>
 </figure>
 
 <script>

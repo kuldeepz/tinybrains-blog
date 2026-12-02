@@ -540,6 +540,23 @@ class TestPostVideo(unittest.TestCase):
             self.assertEqual(self.post.read_text(), before)
         self.assertFalse(video.set_code("T009", "kv-cache", tg))         # not a published topic
 
+    def test_coding_video_has_its_own_field(self):
+        from agents import video
+        tg = mock.Mock()
+        self.assertTrue(video.set_video("T001", "Ioch_xZfack", tg))
+        self.assertTrue(video.set_code_video("T001", "Abcdefghijk", tg))
+        text = self.post.read_text()
+        self.assertIn('youtube: "Ioch_xZfack"', text)                    # the main video is untouched
+        self.assertIn('codeVideo: "Abcdefghijk"', text)
+        self.assertEqual(Tracker().get("T001")["codeVideo"], "Abcdefghijk")
+        self.assertFalse(video.set_code_video("T001", "bad", tg))
+        self.assertFalse(video.set_code_video("T009", "Abcdefghijk", tg))
+        import asyncio
+        from agents import cli
+        with mock.patch.object(cli, "set_code_video") as sv:
+            asyncio.run(cli.handle_event({"kind": "codevideo", "topic": "T001", "youtube": "Abcdefghijk"}))
+        self.assertEqual(sv.call_args.args[:2], ("T001", "Abcdefghijk"))
+
     def test_code_event_is_routed(self):
         import asyncio
         from agents import cli
@@ -569,7 +586,8 @@ class TestPostVideo(unittest.TestCase):
         from agents.roles.tester import frontmatter
         p = Post(topic={"id": "T001"}, team="team-1")
         p.slug, p.brief, p.meta = "kv-cache", {"title": "KV"}, {"title": "KV"}
-        p.rewrite_of = {"slug": "kv-cache", "date": "2026-11-13", "version": 1, "youtube": "Ioch_xZfack", "code": "kv-cache"}
+        p.rewrite_of = {"slug": "kv-cache", "date": "2026-11-13", "version": 1, "youtube": "Ioch_xZfack", "code": "kv-cache", "codeVideo": "Abcdefghijk"}
         fm = frontmatter(p)
         self.assertIn('youtube: Ioch_xZfack', fm)
         self.assertIn('code: kv-cache', fm)                    # ...and the link to its example code
+        self.assertIn('codeVideo: Abcdefghijk', fm)
