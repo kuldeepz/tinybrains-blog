@@ -40,6 +40,9 @@ jobs:
       TB_MAX_PARALLEL: ${{ vars.TB_MAX_PARALLEL || '4' }}
       TB_BOT_URL: ${{ vars.TB_BOT_URL }}                 # Cloudflare worker, used to poll paid-model approvals
       TB_APPROVAL_TIMEOUT: ${{ vars.TB_APPROVAL_TIMEOUT || '1800' }}
+      PYTHONPATH: ${{ github.workspace }}/tools/usage    # counts every LLM call (numbers only) for the private usage dashboard
+      TB_USAGE_SOURCE: blog
+      TB_RESOURCE: ${{ vars.GEMINI_RESOURCE }}           # which Azure resource (r1, r2, ...) GEMINI_ENDPOINT is
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -86,3 +89,9 @@ jobs:
             rewrite) python -m agents rewrite $(echo "$ARGS" | tr ',' ' ') ;;
             *) python -m agents "$CMD" ;;
           esac
+      - name: Send usage counts to the private dashboard repo
+        if: always()
+        env:
+          USAGE_TOKEN: ${{ secrets.USAGE_TOKEN }}
+          USAGE_REPO: ${{ secrets.USAGE_REPO }}   # a secret: a variable would show in public logs
+        run: python tools/usage/usage_push.py
