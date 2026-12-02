@@ -40,6 +40,7 @@ sources:
 author: Kuldeep Rao
 draft: false
 version: 1
+code: "gpu-memory-budgets-for-llm-inference-weights-kv-cache-activations"
 ---
 
 Provisioning an LLM server against checkpoint size is how you get a model that loads cleanly and then falls over under real traffic. The number that matters is not “can it start,” but “can it survive the worst live batch you will actually admit?” That is a memory-budgeting problem, not a model-loading problem.
