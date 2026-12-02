@@ -1,0 +1,111 @@
+{
+  "run": "20261202-041642",
+  "mode": "senior",
+  "usage": {
+    "calls": 11,
+    "free_calls": 1,
+    "paid_calls": 10,
+    "fallbacks": 0,
+    "prompt_tokens": 100288,
+    "completion_tokens": 36638,
+    "models": {
+      "baidu/ernie-5.5-flash-preview:free": 1,
+      "paid:mini": 4,
+      "paid:architect": 6
+    }
+  },
+  "posts": [
+    {
+      "topic": "T011",
+      "slug": "gpu-memory-budgets-for-llm-inference-weights-kv-cache-activations",
+      "ok": true,
+      "pr": 9,
+      "error": "",
+      "scores": [
+        7,
+        8,
+        9
+      ],
+      "reviews": [
+        {
+          "score": 7,
+          "rubric": {
+            "insight": 8,
+            "correctness": 6,
+            "tradeoffs": 9,
+            "actionability": 7,
+            "voice": 8,
+            "structure": 8,
+            "code": 6
+          },
+          "issues": [
+            "Change the table row `| MQA | 1 | 32 KiB |` to `| MQA | 1 | 16 KiB |`. Show the check: `2 \u00d7 32 \u00d7 1 \u00d7 128 \u00d7 2 = 16,384 bytes/token`; at 8,192 tokens this is 0.125 GiB per request.",
+            "Replace `return base + spec.tied_embedding_bytes + ...` with unambiguous unique-tensor accounting. Prefer removing `tied_embedding_bytes` and documenting that `resident_params` already counts tied tensors once. If supporting architectural counts with duplicate embeddings, expose an explicitly named subtraction, validate it, and explain when it applies. Keep MoE active parameters informational rather than subtracting them.",
+            "Strengthen validation in `weight_bytes`, `kv_bytes`, and `total_gib`: reject unknown modes, require finite positive bytes-per-parameter, validate positive integral architecture dimensions, require legal GQA head counts and divisibility, validate documented MLA bytes, and reject negative or non-finite transient/reserve values. Reject booleans as integer sizes. Add small assertions for invalid modes and invalid head configurations.",
+            "Replace `Four-bit effective storage: roughly 4.0 to 5.2 GB, depending on the format and metadata` with `ILLUSTRATIVE ASSUMPTION: at 0.50\u20130.65 effective bytes/parameter, 8.0B resident parameters occupy 4.0\u20135.2 GB. Obtain the effective storage from the exact format and runtime.` Delete `It means the runtime storage lands in a format-dependent range`, which makes the example sound universal.",
+            "Expand the accounting around `total_memory \u2248 weights + KV + measured_transient_peak + runtime_reserve`. Distinguish logical occupied KV from allocated KV-pool capacity. When the runtime preallocates a pool, count that pool once in physical memory and separately check whether live tokens fit its usable blocks. Do not add analytical live KV to a measurement that already includes the pool. Keep persistent overhead, incremental workspace, and additional safety headroom separate.",
+            "Replace the generic profiling paragraph with a numbered verification procedure: record visible capacity and per-rank startup allocations; exercise loading, warmup, and graph capture; drive bounded long-prefill bursts and sustained mixed prompt/output lengths up to the intended admission limits; record device peaks, allocator allocated/reserved memory, and KV-block occupancy/preemptions; reconcile those measurements with the budget; then enforce limits and repeat after stack changes. Explicitly state that sampling can miss short peaks and that preallocated pools need runtime occupancy metrics.",
+            "After `Budget live cached tokens, and separately bound tokens processed per scheduler step`, add the heterogeneous formula `KV \u2248 2 \u00d7 L \u00d7 H_KV \u00d7 D \u00d7 b_KV \u00d7 \u03a3_i S_i`, with `S_i` including retained prompt and generated tokens. Add that chunked prefill can lower scheduler-step activation peaks but does not lower the eventual retained KV for the same completed context.",
+            "Replace part of `Transient activations are measured, not guessed` with a concrete mechanism: a hidden-state intermediate scales approximately as `B_step \u00d7 T_step \u00d7 H \u00d7 element_bytes`, while MLP expansion, attention kernels, buffer lifetimes, and reuse determine the actual peak. Make clear this is one tensor estimate, not a total activation-memory formula.",
+            "Change `Speculative decoding | Adds draft weights, cache, and verification buffers` to a method-dependent description: a separate draft model adds resident weights and cache; other methods have different persistent and verification-buffer requirements. Budget the chosen runtime implementation.",
+            "Change `Assume a 24 GiB GPU` to `Assume a hypothetical 24 GiB visible device capacity`. Before using the ceiling, require verification of the exact SKU or MIG slice, competing processes, and driver/runtime reservations using target-host metrics and current vendor documentation. Label `max_seq_len` and `max_batch_size` as conceptual limits rather than verified backend flags."
+          ]
+        },
+        {
+          "score": 8,
+          "rubric": {
+            "insight": 10,
+            "correctness": 9,
+            "tradeoffs": 9,
+            "actionability": 8,
+            "voice": 9,
+            "structure": 9,
+            "code": 8
+          },
+          "issues": [
+            "Replace the final calculator loop beginning 'for batch, length, transient in ...' with output that accepts an explicit visible-capacity value, applies the separate safety headroom, and prints raw GiB, budgeted GiB, and a fit verdict for each serving point. For the supplied 24 GiB envelope, the verdicts should be Yes, Yes, No. Label these as analytical fit decisions under the supplied allowances, not deployment certification.",
+            "Extend the calculator's existing 'mode' support into an actual printed MHA/GQA/MQA comparison across the serving points. Keep MLA opt-in and require documented cache bytes; do not invent an MLA example value. Retain the existing arithmetic assertions and avoid adding CLI boilerplate.",
+            "Change 'weight_bytes(spec: ModelSpec)' to support an optional exact GPU-resident weight-byte override, validated as a nonnegative integer, which replaces rather than supplements the parameter-derived estimate. State that the override must include all resident weight components. Keep unique tied-tensor counting as an explicit input contract rather than silently subtracting embeddings.",
+            "Change 'if spec.moe_active_params > spec.resident_params: raise ValueError(...)'. Either document and enforce that both counts describe the same model/rank scope, or remove this comparison because the active count is informational. Do not reject a per-rank residency budget merely because its informational active count is model-wide.",
+            "Correct the metadata title from 'GPU Memory Budets for LLM Inference: Weights, KV Cache, Activations' to 'GPU Memory Budgets for LLM Inference: Weights, KV Cache, Activations'. Add the supplied KV-cache explainer and vLLM TTFT/throughput guide as adjacent-reading links using verified site routes; do not guess their URLs."
+          ]
+        },
+        {
+          "score": 9,
+          "rubric": {
+            "insight": 10,
+            "correctness": 9,
+            "tradeoffs": 9,
+            "actionability": 9,
+            "voice": 9,
+            "structure": 9,
+            "code": 9
+          },
+          "issues": [
+            "Non-blocking: The two entries under \u201cAdjacent reading\u201d are plain text, not internal links. Convert them to links using verified site URLs; do not invent slugs.",
+            "Non-blocking: The calculator is longer than the architect\u2019s 60\u201390-line target. Its arithmetic and validation are sound on inspection, but the rejects helper and negative-input assertions could move into a separate test file. Retain the two arithmetic assertions in the published example.",
+            "Build check: Confirm that PullQuote and Callout are registered MDX components and that the code-fence title syntax is supported by the publishing pipeline. There is no evident unescaped-expression hazard in the supplied body."
+          ]
+        }
+      ],
+      "log": [
+        "[team-1/PM#1] brief ready: 'GPU Memory Budgets for LLM Inference: Weights, KV Cache, Activations' [Infra/Practitioner/Tutorial]",
+        "[team-1/Researcher#1] research done, 8 sources",
+        "[team-1/Architect#1] architect brief ready (1191 words)",
+        "[team-1/Writer#1] draft written (2271 words)",
+        "[team-1/Editor#1] edit pass done",
+        "[team-1/Designer#1] layout pass done, cover generated, 0 diagram(s)",
+        "[team-1/Reviewer#1] score 7/10 -> changes requested",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Editor#1] revised per review",
+        "[team-1/Reviewer#1] score 8/10 -> changes requested",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Editor#1] revised per review",
+        "[team-1/Reviewer#1] score 9/10 -> APPROVED",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Tester#1] static checks passed",
+        "[team-1/Publisher] PR #9 opened"
+      ]
+    }
+  ]
+}
