@@ -1,0 +1,45 @@
+<svg viewBox="0 0 800 420" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Speculative decoding flow showing draft proposals, target verification, accept reject correction, and committed prefix fallback">
+  <rect x="0" y="0" width="800" height="420" fill="#0B0C10"/>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7C5CFF"/>
+    </marker>
+    <marker id="arrowCyan" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22D3EE"/>
+    </marker>
+  </defs>
+
+  <text x="40" y="44" fill="#E6E8EE" font-family="Geist, ui-sans-serif, sans-serif" font-size="24" font-weight="600">Speculative decoding: propose, verify, correct, commit</text>
+  <text x="40" y="74" fill="#AAB2C0" font-family="Geist, ui-sans-serif, sans-serif" font-size="15">The draft model accelerates candidate generation; the target model preserves exactness.</text>
+
+  <rect x="52" y="120" rx="18" ry="18" width="190" height="96" fill="none" stroke="#7C5CFF" stroke-width="2.5"/>
+  <text x="147" y="158" text-anchor="middle" fill="#E6E8EE" font-family="Geist, ui-sans-serif, sans-serif" font-size="20" font-weight="600">Draft model</text>
+  <text x="147" y="184" text-anchor="middle" fill="#AAB2C0" font-family="Geist, ui-sans-serif, sans-serif" font-size="14">Proposes up to K tokens</text>
+
+  <rect x="314" y="112" rx="18" ry="18" width="222" height="112" fill="none" stroke="#22D3EE" stroke-width="2.5"/>
+  <text x="425" y="150" text-anchor="middle" fill="#E6E8EE" font-family="Geist, ui-sans-serif, sans-serif" font-size="20" font-weight="600">Target verifier</text>
+  <text x="425" y="176" text-anchor="middle" fill="#AAB2C0" font-family="Geist, ui-sans-serif, sans-serif" font-size="14">Scores the whole segment</text>
+  <text x="425" y="198" text-anchor="middle" fill="#AAB2C0" font-family="Geist, ui-sans-serif, sans-serif" font-size="14">Accept-reject rule preserves distribution</text>
+
+  <rect x="604" y="120" rx="18" ry="18" width="144" height="96" fill="none" stroke="#7C5CFF" stroke-width="2.5"/>
+  <text x="676" y="158" text-anchor="middle" fill="#E6E8EE" font-family="Geist, ui-sans-serif, sans-serif" font-size="20" font-weight="600">Committed</text>
+  <text x="676" y="184" text-anchor="middle" fill="#AAB2C0" font-family="Geist, ui-sans-serif, sans-serif" font-size="14">Safe prefix</text>
+
+  <path d="M242 168 L304 168" fill="none" stroke="#7C5CFF" stroke-width="3" marker-end="url(#arrow)"/>
+  <text x="258" y="154" fill="#7C5CFF" font-family="Geist, ui-sans-serif, sans-serif" font-size="13">proposals</text>
+
+  <path d="M536 168 L594 168" fill="none" stroke="#22D3EE" stroke-width="3" marker-end="url(#arrowCyan)"/>
+  <text x="547" y="154" fill="#22D3EE" font-family="Geist, ui-sans-serif, sans-serif" font-size="13">accept</text>
+
+  <rect x="314" y="274" rx="18" ry="18" width="222" height="88" fill="none" stroke="#E6E8EE" stroke-width="1.8" stroke-dasharray="7 7"/>
+  <text x="425" y="310" text-anchor="middle" fill="#E6E8EE" font-family="Geist, ui-sans-serif, sans-serif" font-size="18" font-weight="600">Residual correction</text>
+  <text x="425" y="336" text-anchor="middle" fill="#AAB2C0" font-family="Geist, ui-sans-serif, sans-serif" font-size="14">Used on first rejection</text>
+
+  <path d="M425 224 L425 264" fill="none" stroke="#E6E8EE" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="440" y="252" fill="#E6E8EE" font-family="Geist, ui-sans-serif, sans-serif" font-size="13">reject</text>
+
+  <path d="M536 312 L606 312" fill="none" stroke="#7C5CFF" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <text x="552" y="298" fill="#7C5CFF" font-family="Geist, ui-sans-serif, sans-serif" font-size="13">resume from prefix</text>
+
+  <text x="52" y="390" fill="#AAB2C0" font-family="Geist, ui-sans-serif, sans-serif" font-size="14">The win comes from fewer target passes per emitted token, not from cheaper target math.</text>
+</svg>

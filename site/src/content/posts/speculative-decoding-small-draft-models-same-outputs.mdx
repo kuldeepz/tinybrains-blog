@@ -1,0 +1,304 @@
+---
+title: 'Speculative Decoding: Small Draft Models, Same Distribution'
+description: Implement exact speculative decoding, budget draft memory, measure serving trade-offs, and switch safely to vanilla sampling at iteration boundaries.
+date: 2026-11-30
+topic: Infra
+level: Practitioner
+type: Deep dive
+tags:
+- speculative-decoding
+- llm-inference
+- serving
+- kv-cache
+- production
+tldr: Speculative decoding preserves the target model’s output distribution, not identical strings for identical seeds. It pays only when target-pass savings outweigh drafting, verification, and lost batching capacity. Routine fallback belongs at a completed verification-iteration boundary. An observed rejection must finish its residual correction with valid distributions or the request must terminate.
+takeaways:
+- Measure emitted tokens per total iteration time, not acceptance alone.
+- Budget separate draft weights and KV; compatible layouts do not imply compatible cache contents.
+- Switch to vanilla sampling only after completing the pending verification iteration.
+- An unresolved rejection requires residual correction, not ordinary target sampling.
+- Compare fleet latency and throughput at equal offered load.
+cover: covers/speculative-decoding-small-draft-models-same-outputs.svg
+sources:
+- title: Fast Inference from Transformers via Speculative Decoding (arXiv)
+  url: https://arxiv.org/abs/2211.17192
+- title: vLLM documentation
+  url: https://docs.vllm.ai/
+- title: Hugging Face Text Generation Inference documentation
+  url: https://huggingface.co/docs/text-generation-inference/index
+- title: Google Research blog / speculative decoding-related posts
+  url: https://research.google/blog/
+author: Kuldeep Rao
+draft: false
+version: 1
+---
+
+Production LLM serving is a latency, memory, and correctness problem. Speculative decoding looks attractive because it promises fewer expensive target-model passes, but that is not the same as making the target faster. In practice, it only pays when drafting, verification, and scheduling still leave you ahead on emitted tokens per total iteration time. For an endpoint with tight p99s and limited KV headroom, the job is to establish that break-even point and implement recovery without changing target sampling.
+
+Deploy speculative decoding only when measured target-pass savings outweigh drafting, verification, and lost batching capacity, and keep vanilla target decoding as the correctness-preserving fallback.
+
+## Preserve target sampling, change execution
+
+Speculative decoding preserves the target model’s output distribution when verification uses the exact accept-reject rule from [Fast Inference from Transformers via Speculative Decoding](https://arxiv.org/abs/2211.17192). What it changes is the execution path: a smaller draft model proposes tokens, and the target verifies a whole proposed segment in one causal pass.
+
+Same distribution is not identical string equality for the same seed. The algorithms consume randomness differently, so stochastic sampling can legitimately produce different outputs while matching the target distribution. Byte-for-byte equality across seeded runs is not the relevant exactness property.
+
+The mechanism is straightforward:
+
+1. The draft model autoregressively proposes up to `K` tokens.
+2. A causal target pass scores the segment without exposing future proposal tokens to earlier positions. The distribution conditioned on the committed prefix scores the first proposal; subsequent distributions are shifted to score subsequent proposals.
+3. The verifier scans proposals in order and emits the accepted prefix.
+4. At the first rejection, it emits a token from the corrected residual distribution and discards the proposed suffix.
+5. If every proposal is accepted, the target distribution conditioned on the prefix plus the final proposal supplies a bonus token, unless EOS or the output limit has already ended generation.
+
+The committed-prefix distribution may already be available from previous target work; the remaining positions come from the segment pass. Aligning these distributions with the proposals is essential: an off-by-one logit shift breaks the algorithm.
+
+Speedup comes from fewer target forward passes per emitted token, not cheaper target math. Drafting and multi-position verification still cost work.
+
+<PullQuote>Acceptance is not speedup.</PullQuote>
+
+## Start with linear drafting
+
+The simplest useful design is linear drafting: one small autoregressive draft model emits `K` tokens in order, then the target verifies the segment. This is the version most teams should start with because it is understandable, easy to instrument, and easier to roll back.
+
+Tree proposals widen candidate coverage, but add branch bookkeeping, verification work, and scheduling complexity. Do not assume arbitrary tree search inherits linear rejection sampling’s guarantee.
+
+| Option | Latency / throughput | Memory | Exactness / failure behavior | Choose when |
+|---|---|---|---|---|
+| Vanilla target | No drafting overhead; strong saturated-batch baseline | Target only | Baseline semantics; simplest recovery | Responses are short, memory tight, or speculation loses under load |
+| Linear external draft | Can lower TPOT; `K` trades savings against draft and verification cost | Additional weights, KV, workspace | Exact with correction; rejection wastes suffix work | Compatible, domain-aligned pair wins on real traffic |
+| Tree proposals | More candidate coverage; greater verification and scheduling work | Branch-state and workspace overhead; draft-dependent | Exactness depends on the tree’s specific sampling algorithm | Supported implementation beats linear after full-system measurement |
+
+If you do not have a measured reason to pay for tree complexity, do not start there.
+
+## Correction, not agreement, makes sampling exact
+
+If a proposed token `x` is sampled from draft distribution `q` and the target distribution is `p`, the first acceptance probability is `min(1, p(x) / q(x))`. The rule applies at each position conditional on the accepted prefix.
+
+The compared distributions must use aligned token spaces, identical conditioning histories at that position, and normalized probabilities after the configured sampling transforms, such as temperature and top-p filtering. Retain the actual proposal distribution used to sample each token; recomputing a different `q` invalidates the ratio.
+
+On rejection, sample from the residual distribution proportional to `max(p - q, 0)`. If all proposals are accepted, sample the bonus token from the target distribution after the final proposal, subject to EOS and the output cap.
+
+Residual correction is not ordinary target sampling. Omitting it produces an approximation, even if acceptance is usually high.
+
+The following finite-state fixture demonstrates sequential drafting, batched scoring, residual correction, bonus emission, EOS handling, and boundary switching to vanilla continuation. Install its dependency with `pip install torch`. The example disables speculation after one completed verification iteration; `disable_after_steps=None` leaves it enabled.
+
+```python title="spec_decode_toy.py"
+from dataclasses import dataclass
+from time import perf_counter
+import torch
+
+@dataclass
+class Stats:
+    proposed: int = 0
+    accepted: int = 0
+    emitted: int = 0
+    verification_steps: int = 0
+    elapsed_s: float = 0.0
+
+def check_probs(p):
+    if p.ndim not in (1, 2) or p.shape[-1] == 0:
+        raise ValueError("expected nonempty distributions")
+    if not torch.isfinite(p).all() or (p < 0).any():
+        raise ValueError("invalid probabilities")
+    if not torch.allclose(p.sum(-1), torch.ones_like(p.sum(-1)), atol=1e-10, rtol=0):
+        raise ValueError("probabilities must be normalized")
+
+def sample(p, g):
+    check_probs(p)
+    return int(torch.multinomial(p, 1, generator=g).item())
+
+def residual_sample(p, q, g):
+    check_probs(p); check_probs(q)
+    if p.shape != q.shape or p.ndim != 1:
+        raise ValueError("unaligned distributions")
+    residual = (p - q).clamp_min(0)
+    mass = residual.sum()
+    if not torch.isfinite(mass) or mass <= 0:
+        raise ValueError("invalid residual mass")
+    return sample(residual / mass, g)
+
+class ToyModel:
+    def __init__(self, weights: torch.Tensor, eos_id: int):
+        w = weights.detach().to(device="cpu", dtype=torch.float64).clone()
+        if w.ndim != 2 or w.shape[0] != w.shape[1] or not w.shape[0]:
+            raise ValueError("expected a nonempty square transition table")
+        if type(eos_id) is not int or not 0 <= eos_id < w.shape[0]:
+            raise ValueError("invalid EOS index")
+        if not torch.isfinite(w).all() or (w < 0).any() or (w.sum(-1) <= 0).any():
+            raise ValueError("invalid transition weights")
+        self.table, self.eos_id = w / w.sum(-1, keepdim=True), eos_id
+        check_probs(self.table)
+
+def speculative_decode(draft: ToyModel, target: ToyModel, prompt: list[int],
+                       max_new_tokens: int, k: int, g: torch.Generator,
+                       disable_after_steps: int | None = None):
+    if type(k) is not int or k <= 0:
+        raise ValueError("k must be a positive integer")
+    if type(max_new_tokens) is not int or max_new_tokens < 0:
+        raise ValueError("output limit must be a nonnegative integer")
+    if disable_after_steps is not None and (type(disable_after_steps) is not int or disable_after_steps < 0):
+        raise ValueError("disable boundary must be a nonnegative integer")
+    if draft.table.shape != target.table.shape or draft.eos_id != target.eos_id:
+        raise ValueError("inconsistent token spaces or EOS")
+    if not prompt or any(type(t) is not int or not 0 <= t < len(target.table) for t in prompt):
+        raise ValueError("invalid prompt token indices")
+    if target.eos_id in prompt[:-1]:
+        raise ValueError("tokens follow EOS")
+    committed, stats, start = list(prompt), Stats(), perf_counter()
+    while stats.emitted < max_new_tokens and committed[-1] != target.eos_id:
+        # No acceptance or correction decision is pending at this boundary.
+        if disable_after_steps is not None and stats.verification_steps >= disable_after_steps:
+            committed.append(sample(target.table[committed[-1]], g))
+            stats.emitted += 1
+            continue
+        proposal, qs, state = [], [], committed[-1]
+        for _ in range(min(k, max_new_tokens - stats.emitted)):
+            q = draft.table[state]
+            state = sample(q, g)
+            proposal.append(state); qs.append(q)
+            if state == target.eos_id:
+                break
+        ps = target.table[[committed[-1]] + proposal]
+        stats.proposed += len(proposal); stats.verification_steps += 1
+        for i, tok in enumerate(proposal):
+            p, q = ps[i], qs[i]
+            check_probs(p); check_probs(q)
+            if q[tok] <= 0:
+                raise ValueError("proposal has zero probability")
+            accepted = torch.rand((), generator=g).item() < min(1.0, float(p[tok] / q[tok]))
+            committed.append(tok if accepted else residual_sample(p, q, g))
+            stats.accepted += int(accepted); stats.emitted += 1
+            if not accepted or committed[-1] == target.eos_id or stats.emitted == max_new_tokens:
+                break
+        else:
+            if stats.emitted < max_new_tokens:
+                committed.append(sample(ps[-1], g)); stats.emitted += 1
+    stats.elapsed_s = perf_counter() - start
+    return committed, stats
+
+weights = torch.tensor([[1., 4., 2., 1.], [2., 2., 3., 1.],
+                        [3., 2., 2., 1.], [0., 0., 0., 1.]])
+target, draft = ToyModel(weights, 3), ToyModel(weights + 0.2, 3)
+print(speculative_decode(draft, target, [0], 8, 4,
+                         torch.Generator().manual_seed(7), disable_after_steps=1))
+```
+
+The batched table lookup illustrates parallel scoring; it is not a Transformer forward pass. This model conditions only on the previous token, so all required distributions are direct table rows. Acceptance remains sequential because a rejection invalidates the proposed suffix.
+
+Invalid or nonfinite residual mass raises an error, separate from ordinary disablement. Once rejection has been observed, completing that conditional decision requires valid residual correction: recompute or reconstruct the required target distribution and the retained proposal distribution actually used at that position, then finish the correction. If those distributions cannot be recovered reliably, terminate the request; ordinary target sampling at that position is not exact vanilla recovery.
+
+The toy demonstrates safe switching at a completed iteration boundary, using committed tokens and respecting EOS and the output cap. It does not recover an unresolved rejection or a serving-engine cache failure. Never restart and duplicate streamed tokens.
+
+## Budget two models, not one shared cache
+
+KV cache arithmetic is where speculative-decoding plans quietly die.
+
+Assuming one billion BF16 parameters, draft weights require approximately `10^9 × 2 bytes = 2 GB`, or `1.86 GiB`. That excludes runtime buffers, attention workspaces, and batching overhead.
+
+For an illustrative target with 32 layers, eight KV heads, head dimension 128, and BF16 KV, per-token cache storage is:
+
+`2 × 32 × 8 × 128 × 2 = 131,072 bytes`
+
+That is `128 KiB/token`. An 8,192-token sequence consumes about `1 GiB` of KV, excluding allocator overhead. Draft weights alone can consume nearly two such sequence slots. Reduced concurrency can erase the latency win.
+
+KV-layout compatibility is not KV-content compatibility. Different models generally produce different keys and values. Share allocator infrastructure where supported, not cross-model tensors; reuse each model’s committed prefix.
+
+Speculation therefore requires staged cache updates and transactional commit or rollback. Two distinct failures matter:
+
+- Leaked references reduce available blocks, eventually causing allocation failures or queueing.
+- Stale speculative suffix reuse can corrupt later outputs.
+
+Cancellation and block-reuse soak testing must cover both resource exhaustion and output integrity.
+
+<Callout type="note" title="KV headroom decides the win">
+Draft weights, verifier workspaces, and cache fragmentation can erase a theoretical speedup. Check whether the draft leaves enough target concurrency before comparing token latency.
+</Callout>
+
+## Continuous batching changes the break-even point
+
+Speculative decoding lives inside a scheduler. Each request can be drafting, verifying, rolling back, or waiting for another batch. Heterogeneous phases create fairness and head-of-line blocking issues.
+
+Low concurrency can favor speculation because the target otherwise streams weights for little useful work. Multi-position verification can improve utilization. Saturated batching may already amortize that cost, leaving less benefit to offset drafting and verification.
+
+Compare at equal offered load, not just unloaded TPOT. If draft memory lowers KV capacity, fleet p99 can worsen while isolated time per output token improves. Cap verification work and preserve fairness between speculative and vanilla requests.
+
+## Measure emitted work and user-visible delay
+
+Early rejection truncates the acceptance scan and committed prefix, but the target verification pass has already paid to score the proposed segment. Aggregate acceptance averages also mix traffic classes and lookahead lengths.
+
+Define `accepted / proposed` as committed draft tokens divided by **all** proposed tokens, including discarded suffixes. Conditional acceptance among examined positions has a different denominator and answers a different question. Neither alone establishes speedup.
+
+Track:
+
+- Committed draft tokens per verification iteration, plus accepted-prefix-length histograms by bounded traffic class and `K`.
+- Emitted yield: accepted, correction, and bonus tokens divided by total iteration time, including drafting, verification, scheduling, and rollback.
+- End-to-end tokens per second, TTFT, TPOT, and p95/p99 token gaps.
+- Queue depth, KV occupancy, allocation failures, and cancellation cleanup.
+- Conditional acceptance separately, with its denominator explicit.
+
+Use a fixed set of traffic labels—such as chat, code, and retrieval—not prompts or user IDs. Include zero-length accepted prefixes in histograms.
+
+**ESTIMATE, assuming `K = 4`, constant conditional acceptance `α = 0.8`, and no EOS or output-cap truncation.** Expected emitted tokens, including correction or bonus, are:
+
+`Σ(i = 0…K) α^i = 1 + 0.8 + 0.64 + 0.512 + 0.4096 = 3.36`
+
+Assume a baseline target step of `10 ms`, verification of `12 ms`, drafting of `4 ms`, and scheduling of `1 ms`. Total iteration time is `17 ms`, giving TPOT of approximately `17 / 3.36 = 5.1 ms` and `1.98×` speedup.
+
+At `α = 0.3`, yield is `1 + 0.3 + 0.09 + 0.027 + 0.0081 ≈ 1.43`: approximately `11.9 ms/token` and `0.84×` speedup. The same timing budget now loses to vanilla decoding.
+
+<Callout type="note" title="Parity needs target access">
+Black-box samples cannot prove exactness. Combine algorithmic invariants with offline target comparisons and sampled online regression checks. Fixed seeds help reproduce failures; they do not require identical stochastic strings.
+</Callout>
+
+## Failures hide in queues and cache reuse
+
+| Symptom | Root cause | Fix |
+|---|---|---|
+| Acceptance collapses | Domain mismatch or traffic drift | Validate aligned token spaces; segment metrics; disable losing classes |
+| Canary TPOT improves, fleet p99 worsens | Draft memory reduces KV capacity | Compare at equal arrival rates; shrink draft or `K`, or revert |
+| Streaming stalls under load | Heterogeneous phases cause head-of-line blocking | Bound verification work; preserve fairness; monitor token-gap tails |
+| Outputs drift | Wrong residual, shifted logits, or mismatched sampling transforms | Check position alignment and correction against an offline oracle |
+| Available blocks decline over time | Rejected or cancelled work leaks references | Transactional cleanup; cancellation and block-reuse soak tests |
+| Later outputs become corrupted | Stale suffix KV survives block reuse | Invalidate tentative state; verify reuse against committed-prefix recomputation |
+
+### What most teams get wrong
+
+1. **Treating same distribution as same-seed string equality.** Separate greedy regression tests from stochastic distribution checks.
+2. **Publishing one acceptance ratio.** Show both denominators, prefix-length histograms, and emitted yield per total iteration time.
+3. **Assuming shared tokenizers imply shared KV.** Budget both models’ caches separately.
+4. **Benchmarking only unloaded TPOT.** Sweep offered load, context lengths, and response lengths; include queueing and token-gap tails.
+5. **Assuming high acceptance guarantees lower cost.** Include draft memory, verification work, and lost batching headroom.
+
+## Roll out with recoverable committed state
+
+Validate offline first. Check acceptance ratios, residual normalization, shifted distributions, EOS, output caps, and rejection at every proposal position. Compare finite-state output probabilities against vanilla sampling, then validate real-model cache rollback against recomputation from committed tokens.
+
+Shadow traffic must have a capacity budget: cap its request rate, GPU work, and KV allocation, preferably with separate queue quotas. Otherwise shadowing can damage the production baseline it is meant to compare against. Apply request deadlines to drafting and verification; cancellation must release tentative blocks and references.
+
+Canary a small slice at matched offered load. Use an explicit controller rather than an acceptance-only threshold. A concrete starting policy is:
+
+- Evaluate each bounded traffic class over windows lasting at least five minutes **and** containing at least 1,000 speculative iterations.
+- Disable after two consecutive windows of negative end-to-end benefit or latency/SLO regression.
+- Immediately prevent new speculative iterations for correctness or cache-integrity errors, or when required capacity reserves are breached; handle in-flight requests through correctness-preserving completion, recovery, or termination.
+- Re-enable only after three qualifying budgeted-shadow windows showing at least 10% benefit, latency within SLO, no integrity errors, and sufficient reserved capacity.
+
+These are controller settings, not performance results. Separate disable and re-enable thresholds prevent oscillation; retain a kill switch independent of windowed decisions.
+
+Fallback is a state transition. Routine fallback occurs at a completed verification-iteration boundary, before beginning another proposal or acceptance decision: stop speculative work, discard tentative suffixes, retain the committed token ledger, and continue vanilla target sampling. In-flight work must be completed correctly or handled by a recovery procedure that preserves the pending conditional sampling decision.
+
+If cache integrity is uncertain, rebuild target state from the prompt plus committed output tokens before resuming. Cache reconstruction alone does not resolve a pending rejection: recover the required target and retained proposal distributions and finish residual correction, or terminate the request if that cannot be done reliably. Rebuilding must not replay already-streamed output to the client.
+
+## Choose from measured headroom
+
+Check the current support and model-pair constraints in the official [vLLM documentation](https://docs.vllm.ai/) and [Hugging Face TGI documentation](https://huggingface.co/docs/text-generation-inference/index) before selecting a deployment configuration.
+
+Use this decision checklist:
+
+- **Memory:** Draft weights, KV, and workspaces leave enough target capacity at the intended load.
+- **Compatibility:** Token spaces, sampling transforms, and conditioning alignment support exact correction.
+- **Benefit:** Emitted yield and fleet latency improve against vanilla at equal arrival rates and response mix.
+- **Observability:** Bounded-class prefix histograms, user-visible delays, and integrity checks expose regressions.
+- **Recovery:** Deadlines, cancellation cleanup, and cache reconstruction preserve pending sampling decisions; routine fallback switches at completed iteration boundaries.
+
+If any prerequisite is missing, keep vanilla decoding. High acceptance is not the deployment criterion; a better latency–throughput frontier after all overheads is.
