@@ -382,7 +382,7 @@
       "id": "T011",
       "title": "GPU Memory Math for LLM Inference: Weights, KV Cache, and Activations",
       "notes": "Owner's idea: GPU memory math for LLM inference: calculating weights, KV cache, and activation footprints before provisioning hardware\nThe post should walk through a practical memory budget for LLM inference, separating model weights, KV cache, and transient activations. It should show how batch size, sequence length, precision, and architecture choices affect each component, with formulas and worked examples. After reading, engineers should be able to estimate GPU memory needs and choose provisioning headroom before deployment. Claims about specific hardware limits or framework overheads should be verified against current vendor and library documentation.",
-      "status": "idea",
+      "status": "in_progress",
       "tags": [
         "llm-inference",
         "gpu-memory",
@@ -392,7 +392,7 @@
       ],
       "source": "ideas.txt",
       "created": "2026-11-19T10:22:56Z",
-      "updated": "2026-11-19T10:22:56Z",
+      "updated": "2026-12-02T04:04:44Z",
       "slug": null,
       "pr": null,
       "url": null,
@@ -401,6 +401,10 @@
         {
           "at": "2026-11-19T10:22:56Z",
           "status": "idea"
+        },
+        {
+          "at": "2026-12-02T04:04:44Z",
+          "status": "in_progress"
         }
       ],
       "files": []
